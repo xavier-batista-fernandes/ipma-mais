@@ -83,14 +83,26 @@ jobs:
                   sed -i "s/00000000-0000-0000-0000-000000000000/$id/" wrangler.jsonc
                   echo "D1 database: $id"
 
+            # D1 only backs the API's range routes (the app reads the static data files), so a D1
+            # failure, such as the free plan's daily read limit, must not stop the app from deploying.
+            # The next run's sync catches up, since it writes every day whose hash differs.
             - name: Apply D1 migrations
+              id: migrate
               if: steps.check.outputs.skip != 'true'
+              continue-on-error: true
               working-directory: worker
               run: npx wrangler d1 migrations apply DB --remote
 
             - name: Sync data/ into D1 (changed days only)
-              if: steps.check.outputs.skip != 'true'
+              id: sync
+              if: steps.check.outputs.skip != 'true' && steps.migrate.outcome == 'success'
+              continue-on-error: true
               run: node scripts/sync-d1.js --remote
+
+            - name: Warn when D1 wasn't updated
+              if: steps.check.outputs.skip != 'true' && (steps.migrate.outcome != 'success' || steps.sync.outcome != 'success')
+              run: echo "::warning::D1 was not updated (see the steps above); the app and its static data still deploy, the API's range routes keep the previous data until the next run."
+
 
             - name: Build the web app
               if: steps.check.outputs.skip != 'true'
