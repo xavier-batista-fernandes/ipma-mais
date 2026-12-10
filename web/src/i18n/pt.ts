@@ -266,7 +266,7 @@ export const pt: Messages = {
     'data.withoutData': 'sem dados ({count} dias)',
     'data.api': 'API pública',
     'data.apiIntro':
-        'Tudo o que a app mostra vem de uma API JSON gratuita que também pode usar. Não precisa de chave, aceita pedidos de outros sites e cada endereço pode fazer até 600 pedidos por minuto.',
+        'Os dados da app também estão disponíveis numa API JSON gratuita. Não precisa de chave, aceita pedidos de outros sites e cada endereço pode fazer até 120 pedidos por minuto.',
     'data.api.index': 'Variáveis com as suas datas, municípios e estado da recolha',
     'data.api.latest': 'O valor de cada município no último dia',
     'data.api.series': 'Os valores diários de um município',

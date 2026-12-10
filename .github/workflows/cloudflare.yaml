@@ -11,6 +11,7 @@ on:
             - 'worker/**'
             - 'lib/**'
             - 'scripts/sync-d1.js'
+            - 'scripts/build-static.js'
             - '.github/workflows/cloudflare.yaml'
     # Collect pushes with the default token, which doesn't trigger `push` workflows,
     # so sync whenever a collection run finishes to publish the new data.
@@ -95,6 +96,11 @@ jobs:
               if: steps.check.outputs.skip != 'true'
               working-directory: web
               run: npm run build
+
+            # The app reads these files, served as static assets: no Worker request, no D1 read.
+            - name: Write the static data files
+              if: steps.check.outputs.skip != 'true'
+              run: node scripts/build-static.js
 
             - name: Deploy the Worker
               if: steps.check.outputs.skip != 'true'

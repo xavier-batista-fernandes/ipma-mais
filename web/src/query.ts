@@ -364,3 +364,16 @@ export function queryFromParams(params: URLSearchParams, fallback: Query): Query
     if (query.type === 'compare' && query.statistic === 'sum') query.statistic = 'mean';
     return query;
 }
+
+/** The months (`YYYY-MM`) from `from` to `to`, both included. */
+export function monthsBetween(from: string, to: string): string[] {
+    const months: string[] = [];
+    let [year, month] = from.slice(0, 7).split('-').map(Number);
+    const last = to.slice(0, 7);
+    for (;;) {
+        const id = `${year}-${String(month).padStart(2, '0')}`;
+        if (id > last) return months;
+        months.push(id);
+        if (++month > 12) [year, month] = [year + 1, 1];
+    }
+}

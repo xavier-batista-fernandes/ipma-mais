@@ -1,0 +1,6 @@
+# Headers for the static files Cloudflare serves without running the Worker (see worker/wrangler.jsonc).
+# The data files change after each collection, twice a day: let browsers keep them for 10 minutes,
+# and let other sites read them, like the /v1 API.
+/data/*
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=600

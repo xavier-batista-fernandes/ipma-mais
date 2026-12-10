@@ -15,6 +15,7 @@ import { parseSmi } from '../sources/ipma-smi.js';
 import { featuresToRows } from '../sources/ipma-vhi.js';
 import { parseFeatureInfoGml } from '../sources/ipma-wms.js';
 import { OPEN_DATA_FILES, parseOpenDataCsv } from '../sources/ipma-open-data.js';
+import { staticFiles } from '../scripts/build-static.js';
 import { buildSyncSql, compactIndex, dateRuns } from '../scripts/sync-d1.js';
 
 const row = (date, mean, source = 'page') => ({
@@ -436,5 +437,50 @@ describe('stored index', () => {
             metrics: [{ id: 'prec', dates: ['2025-01-01', '2025-01-02'] }],
         });
         assert.deepEqual(compact.metrics, [{ id: 'prec', dateRuns: [['2025-01-01', 2]] }]);
+    });
+});
+
+describe('static data files', () => {
+    const api = {
+        index: { metrics: [] },
+        metrics: {
+            et0: {
+                dates: ['2025-12-30', '2025-12-31', '2026-01-02'],
+                days: new Map([
+                    ['2025-12-30', { mean: { 1106: 1.5, 1312: 1 }, detail: {} }],
+                    ['2025-12-31', { mean: { 1106: 2 }, detail: { 1106: [1, 3, 0.5, 'page'] } }],
+                    ['2026-01-02', { mean: { 1106: 2.5 }, detail: {} }],
+                ]),
+            },
+            vhi: { dates: [], days: new Map() },
+        },
+    };
+    const files = Object.fromEntries(staticFiles(api));
+
+    it('writes the index and one file per month with data', () => {
+        assert.deepEqual(files['index.json'], api.index);
+        assert.deepEqual(files['et0/2025-12.json'], {
+            month: '2025-12',
+            days: [
+                { date: '2025-12-30', values: { 1106: 1.5, 1312: 1 } },
+                { date: '2025-12-31', values: { 1106: 2 } },
+            ],
+        });
+        assert.deepEqual(files['et0/2026-01.json'].days, [
+            { date: '2026-01-02', values: { 1106: 2.5 } },
+        ]);
+        assert.ok(!Object.keys(files).some((file) => file.startsWith('vhi/')));
+    });
+
+    it('splits each series at the start of the newest day’s year', () => {
+        assert.deepEqual(files['et0/series/1106/history.json'].rows, [
+            ['2025-12-30', 1.5, null, null],
+            ['2025-12-31', 2, 1, 3],
+        ]);
+        assert.deepEqual(files['et0/series/1106/recent.json'].rows, [
+            ['2026-01-02', 2.5, null, null],
+        ]);
+        assert.ok(files['et0/series/1312/history.json']);
+        assert.equal(files['et0/series/1312/recent.json'], undefined);
     });
 });

@@ -1,7 +1,7 @@
 import type { District, Municipality } from 'cartis';
-import { addDays, daysToMatrix, type ValueMatrix } from './query';
+import { daysToMatrix, monthsBetween, type ValueMatrix } from './query';
 
-/** Shapes returned by the Worker's `/v1` API (see docs/API.md). */
+/** Shapes of the static data files and the `/v1` API (see docs/API.md). */
 export type MetricId = 'et0' | 'tmax' | 'tmin' | 'tmean' | 'prec' | 'fire' | 'vhi' | 'smi';
 export const METRIC_IDS: readonly MetricId[] = [
     'et0',
@@ -58,14 +58,21 @@ export interface Series {
     rows: SeriesRow[];
 }
 
-/** The Worker's API (worker/src/index.ts), on the same origin as the app. */
-const BASE = '/v1';
+/**
+ * The data, as static files next to the app (`scripts/build-static.js`). Cloudflare serves them
+ * without running the Worker or reading D1, so the app costs nothing against the free plan's
+ * daily limits; the `/v1` API is for other programs.
+ */
+const BASE = '/data';
 const cache = new Map<string, Promise<unknown>>();
+
+class NotFound extends Error {}
 
 function getJson<T>(path: string): Promise<T> {
     let request = cache.get(path);
     if (!request) {
         request = fetch(`${BASE}/${path}`).then((response) => {
+            if (response.status === 404) throw new NotFound(`404 loading ${path}`);
             if (!response.ok) throw new Error(`${response.status} loading ${path}`);
             return response.json();
         });
@@ -76,38 +83,52 @@ function getJson<T>(path: string): Promise<T> {
     return request as Promise<T>;
 }
 
-export const getIndex = () => getJson<ApiIndex>('index.json');
-export const getDay = (metric: MetricId, date: string) =>
-    getJson<DayValues>(`${metric}/days/${date}.json`);
-interface DayList {
-    from: string;
-    to: string;
+/** A missing file is an empty part, not an error (a month or a series without data). */
+const orEmpty = <T>(request: Promise<T>, empty: T) =>
+    request.catch((error) => {
+        if (error instanceof NotFound) return empty;
+        throw error;
+    });
+
+interface MonthFile {
+    month: string;
     days: DayValues[];
 }
 
-/** The Worker's limit on one `days` request (MAX_VALUES_DAYS in worker/src/index.ts). */
-const VALUES_CHUNK_DAYS = 1000;
+/** One metric's days in one month (`YYYY-MM`); the timeline and queries share these. */
+const getMonth = (metric: MetricId, month: string) =>
+    orEmpty(getJson<MonthFile>(`${metric}/${month}.json`), { month, days: [] });
+
+export const getIndex = () => getJson<ApiIndex>('index.json');
+
+export async function getDay(metric: MetricId, date: string): Promise<DayValues> {
+    const { days } = await getMonth(metric, date.slice(0, 7));
+    const day = days.find((d) => d.date === date);
+    if (!day) throw new Error(`No ${metric} data for ${date}`);
+    return day;
+}
 
 /**
- * Every municipality's values for one metric over `periods` (see `query.ts`), fetched in
- * chunks the Worker accepts. `periods` may overlap.
+ * Every municipality's values for one metric over `periods` (see `query.ts`), read from the
+ * month files that cover them. `periods` may overlap.
  */
 export async function getValues(
     metric: MetricId,
     periods: [string, string][]
 ): Promise<ValueMatrix> {
-    const chunks: [string, string][] = [];
-    for (const [from, to] of periods) {
-        for (let start = from; start <= to; start = addDays(start, VALUES_CHUNK_DAYS)) {
-            const end = addDays(start, VALUES_CHUNK_DAYS - 1);
-            chunks.push([start, end < to ? end : to]);
-        }
-    }
-    // `days` lists each day as stored, so the Worker does no work; the matrix is built here.
-    const parts = await Promise.all(
-        chunks.map(([from, to]) => getJson<DayList>(`${metric}/days.json?from=${from}&to=${to}`))
-    );
-    return daysToMatrix(parts.flatMap((part) => part.days));
+    const months = new Set(periods.flatMap(([from, to]) => monthsBetween(from, to)));
+    const files = await Promise.all([...months].map((month) => getMonth(metric, month)));
+    const inside = (date: string) => periods.some(([from, to]) => from <= date && date <= to);
+    return daysToMatrix(files.flatMap((file) => file.days).filter((day) => inside(day.date)));
 }
-export const getSeries = (metric: MetricId, dico: string) =>
-    getJson<Series>(`${metric}/series/${dico}.json`);
+
+/** A municipality's whole series: the history before this year, then this year's days. */
+export async function getSeries(metric: MetricId, dico: string): Promise<Series> {
+    const empty = { dico, rows: [] };
+    const [history, recent] = await Promise.all(
+        (['history', 'recent'] as const).map((part) =>
+            orEmpty(getJson<Series>(`${metric}/series/${dico}/${part}.json`), empty)
+        )
+    );
+    return { dico, rows: [...history.rows, ...recent.rows] };
+}
