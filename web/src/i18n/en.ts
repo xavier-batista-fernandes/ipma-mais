@@ -267,7 +267,7 @@ export const en = {
     'data.withoutData': 'no data ({count} days)',
     'data.api': 'Public API',
     'data.apiIntro':
-        'Everything in the app comes from a free JSON API you can use too. No key is needed, it allows cross-origin requests, and each address can make up to 600 requests a minute.',
+        'The data in the app is also available as a free JSON API. No key is needed, it allows cross-origin requests, and each address can make up to 120 requests a minute.',
     'data.api.index': 'Variables with their dates, municipalities and collection status',
     'data.api.latest': "Every municipality's value on the latest day",
     'data.api.series': "One municipality's daily values",

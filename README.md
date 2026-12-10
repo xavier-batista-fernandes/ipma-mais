@@ -13,14 +13,15 @@ IPMA ──► Collect (GitHub Actions, twice a day) ──► data/*.csv in git
                                                         │
                        Deploy to Cloudflare ◄───────────┘
                        ├─ sync changed days into D1
-                       ├─ build web/
-                       └─ deploy the Worker: app + /v1 API, one origin
+                       ├─ build web/ and write the data as static JSON files
+                       └─ deploy the Worker: app + data files + /v1 API, one origin
 ```
 
 1. **Collect** (`scripts/collect.js`) runs twice a day. It scrapes the IPMA agrometeorology page for daily ET0, and reads daily `tmax`, `tmean` and `tmin` from IPMA's [consolidated temperature file](https://api.ipma.pt/open-data/observation/climate/temperature/t2m-p1d-continental-obssup-idw-concelhos-20d.csv) and daily rain (`prec`) from its [precipitation file](https://api.ipma.pt/open-data/observation/climate/precipitation/prec-p1d-continental-obssup-idw-concelhos-20d.csv), both covering the last 20 days. It also stores IPMA's fire-risk forecast (`fire`) for today and tomorrow, the weekly vegetation health index (`vhi`) and the soil moisture index (`smi`); the last two only exist on IPMA's map server, which is read with one point query per municipality at `inputs/municipality-points.json` (a point inside each municipality, made from Cartis' boundaries by `scripts/municipality-points.js`). Each value is stored by its observation date and the municipality's DICO code, and a repeated run never duplicates rows. The older ET0, `tmax`, `tmin` and `prec` rows came from IPMA's per-municipality open-data CSVs, which stopped updating in 2025 Daily `prec`, `tmax` and `tmin` from 2000-01-01 to 2025-11-11 were imported once from IPMA's map server, which still serves those per-municipality layers (`sources/ipma-history.js`, run with `scripts/backfill.js` from the Backfill workflow); those rows only have the mean. IPMA does not publish the temperatures and rain from 2025-11-12 to October 2026 anywhere we can collect, so that stretch is missing.
 2. **Deploy to Cloudflare** runs after every collection and app change:
    - It copies the days that changed from `data/` into a D1 database (`scripts/sync-d1.js`).
-   - It builds the app and deploys the Worker in `worker/`, which serves both the app and the API.
+   - It builds the app, writes the data the app reads as static JSON files under `web/dist/data/` (`scripts/build-static.js`), and deploys the Worker in `worker/`, which serves the app, those files and the API.
+   - The app reads only the static files, never the API. Cloudflare serves static files for free without running the Worker, so a visit costs one Worker request (the page's HTML) and no D1 reads, which keeps the app inside the free plan's daily limits (100,000 Worker requests, 5 million D1 rows read).
 3. **`data/` stays in git as the backup.** Everything in D1 can be rebuilt from it with `scripts/sync-d1.js`.
 
 ## Repository
@@ -46,20 +47,22 @@ npm test                       # collector and sync tests
 npm run collect                # collect now
 ```
 
-The app always reads the Worker's API, so start the Worker with a local D1 first:
+The app reads the static data files and the pages come from the Worker, so build both and start the Worker with a local D1 first:
 
 ```bash
+(cd web && npm ci && npm run build)
+npm run data                   # write the static data files into web/dist/data (re-run after a web build)
 cd worker && npm ci
 npm run db:migrate:local       # create the local D1 tables
 npm run db:sync:local          # load data/ into local D1 (re-run after collecting)
-npm run dev                    # API on http://localhost:8787 (and the last web build)
+npm run dev                    # app, data files and API on http://localhost:8787
 ```
 
 Then, in another terminal:
 
 ```bash
 cd web && npm ci
-npm run dev                    # Vite with hot reload, proxying /v1 to the Worker
+npm run dev                    # Vite with hot reload, proxying /data and /v1 to the Worker
 npm run test:e2e               # Playwright: builds the app and serves it with wrangler dev
                                # (npx playwright install chromium once)
 ```

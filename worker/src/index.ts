@@ -13,8 +13,12 @@
  *   GET /v1/{metric}/stats?from&to            { from, to, days, values: { dico: { n, sum, mean, min, max } } }
  *
  * Every other address is a page of the app (see pages.ts), /sitemap.xml, /robots.txt or a static file.
+ *
+ * `index`, `latest`, `days/{date}` and `series` read the static data files (static.ts), which cost
+ * no D1 reads; the range routes (`days`, `values`, `stats`) query D1.
  */
 import { servePage } from './pages';
+import { readMonth, readSeries, readStatic } from './static';
 
 export interface Env {
     DB: D1Database;
@@ -25,7 +29,7 @@ export interface Env {
 }
 
 /** Must match `ratelimits[0].simple` in wrangler.jsonc; sent back in the 429 response. */
-const RATE_LIMIT = { requests: 600, seconds: 60 };
+const RATE_LIMIT = { requests: 120, seconds: 60 };
 
 const METRICS = new Set(['et0', 'tmax', 'tmin', 'tmean', 'prec', 'fire', 'vhi', 'smi']);
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -56,7 +60,7 @@ export default {
         if (!api) return servePage(request, env);
 
         // Per IP and per Cloudflare location, approximate: it stops floods, not careful clients.
-        // 600 a minute leaves room for the app's timeline playback (up to 5 days a second).
+        // The app reads the static files under /data/, so this only limits other programs.
         if (env.RATE_LIMITER) {
             const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
             const { success } = await env.RATE_LIMITER.limit({ key: ip });
@@ -78,7 +82,7 @@ export default {
 
         let response: Response;
         try {
-            response = json(await route(new URL(request.url), env.DB));
+            response = json(await route(new URL(request.url), env));
             response.headers.set('Cache-Control', `public, max-age=${CACHE_SECONDS}`);
             ctx.waitUntil(cache.put(request, response.clone()));
         } catch (error) {
@@ -90,7 +94,8 @@ export default {
     },
 } satisfies ExportedHandler<Env>;
 
-async function route(url: URL, db: D1Database): Promise<unknown> {
+async function route(url: URL, env: Env): Promise<unknown> {
+    const { DB: db, ASSETS: assets } = env;
     const [prefix, ...parts] = url.pathname
         .replace(/\.json$/, '')
         .split('/')
@@ -99,7 +104,7 @@ async function route(url: URL, db: D1Database): Promise<unknown> {
     if (prefix !== 'v1' && prefix !== 'api') throw new HttpError(404, 'Not found');
 
     if (parts.length === 0) return endpoints();
-    if (parts.length === 1 && parts[0] === 'index') return index(db);
+    if (parts.length === 1 && parts[0] === 'index') return index(assets);
 
     const [metric, resource, id, ...rest] = parts;
     if (!METRICS.has(metric)) throw new HttpError(404, `Unknown metric "${metric}"`);
@@ -108,13 +113,13 @@ async function route(url: URL, db: D1Database): Promise<unknown> {
     const range = readRange(url);
     switch (resource) {
         case 'latest':
-            if (id === undefined) return latest(db, metric);
+            if (id === undefined) return latest(assets, metric);
             break;
         case 'days':
-            if (id !== undefined) return day(db, metric, id);
+            if (id !== undefined) return day(assets, metric, id);
             return dayList(db, metric, await valuesRange(db, metric, url));
         case 'series':
-            if (id !== undefined) return series(db, metric, id, range);
+            if (id !== undefined) return series(assets, metric, id, range);
             break;
         case 'values':
             if (id === undefined) return values(db, metric, await valuesRange(db, metric, url));
@@ -143,72 +148,38 @@ function endpoints() {
     };
 }
 
-async function index(db: D1Database) {
-    const row = await db
-        .prepare("SELECT body FROM document WHERE key = 'index'")
-        .first<{ body: string }>();
-    if (!row) throw new HttpError(503, 'No data yet');
-    return expandIndex(JSON.parse(row.body));
+interface StaticIndex {
+    metrics: { id: string; lastDate: string | null }[];
 }
 
-type StoredMetric = Record<string, unknown> & { dateRuns?: [string, number][] };
-
-/** The stored index keeps dates as runs (`compactIndex` in scripts/sync-d1.js); list them again. */
-function expandIndex(index: { metrics: StoredMetric[] }) {
-    return {
-        ...index,
-        metrics: index.metrics.map(({ dateRuns, ...metric }) => {
-            if (!dateRuns) return metric;
-            const dates: string[] = [];
-            for (const [first, count] of dateRuns) {
-                for (let i = 0; i < count; i++) dates.push(shiftDays(first, i));
-            }
-            return { ...metric, dates };
-        }),
-    };
+async function index(assets: Fetcher) {
+    const body = await readStatic<StaticIndex>(assets, 'index.json');
+    if (!body) throw new HttpError(503, 'No data yet');
+    return body;
 }
 
-async function latest(db: D1Database, metric: string) {
-    const row = await db
-        .prepare('SELECT date, mean FROM day WHERE metric = ? ORDER BY date DESC LIMIT 1')
-        .bind(metric)
-        .first<{ date: string; mean: string }>();
-    if (!row) throw new HttpError(404, `No data for ${metric}`);
-    return raw(`{"date":${JSON.stringify(row.date)},"values":${row.mean}}`);
+async function latest(assets: Fetcher, metric: string) {
+    const lastDate = (await index(assets)).metrics.find((m) => m.id === metric)?.lastDate;
+    if (!lastDate) throw new HttpError(404, `No data for ${metric}`);
+    return day(assets, metric, lastDate);
 }
 
-async function day(db: D1Database, metric: string, date: string) {
+async function day(assets: Fetcher, metric: string, date: string) {
     if (!ISO_DATE.test(date)) throw new HttpError(400, 'Dates are YYYY-MM-DD');
-    const row = await db
-        .prepare('SELECT mean FROM day WHERE metric = ? AND date = ?')
-        .bind(metric, date)
-        .first<{ mean: string }>();
-    if (!row) throw new HttpError(404, `No ${metric} data for ${date}`);
-    return raw(`{"date":${JSON.stringify(date)},"values":${row.mean}}`);
+    const found = (await readMonth(assets, metric, date.slice(0, 7)))?.days.find(
+        (d) => d.date === date
+    );
+    if (!found) throw new HttpError(404, `No ${metric} data for ${date}`);
+    return found;
 }
 
-async function series(db: D1Database, metric: string, dico: string, { from, to }: Range) {
+async function series(assets: Fetcher, metric: string, dico: string, { from, to }: Range) {
     if (!DICO.test(dico)) throw new HttpError(400, 'A municipality is its 4-digit DICO code');
-    const path = `$."${dico}"`;
-    const { results } = await db
-        .prepare(
-            `SELECT date, json_extract(mean, ?1) AS mean, json_extract(detail, ?1) AS detail
-             FROM day WHERE metric = ?2 AND date BETWEEN ?3 AND ?4 AND json_extract(mean, ?1) IS NOT NULL
-             ORDER BY date`
-        )
-        .bind(path, metric, from, to)
-        .all<{ date: string; mean: number; detail: string | null }>();
-    if (results.length === 0) throw new HttpError(404, `No ${metric} data for ${dico}`);
-
-    return {
-        dico,
-        rows: results.map(({ date, mean, detail }) => {
-            const [min = null, max = null] = detail
-                ? (JSON.parse(detail) as (number | null)[])
-                : [];
-            return [date, mean, min, max];
-        }),
-    };
+    const rows = (await readSeries(assets, metric, dico))?.filter(
+        ([date]) => from <= date && date <= to
+    );
+    if (!rows?.length) throw new HttpError(404, `No ${metric} data for ${dico}`);
+    return { dico, rows };
 }
 
 /** Days a `values` or `days` request may span: under three years, about 3.5 MB of JSON. */

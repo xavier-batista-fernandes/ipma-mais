@@ -3,8 +3,8 @@ import { defineConfig, devices } from '@playwright/test';
 const PORT = 4173;
 
 /**
- * End-to-end tests against the production build served by the Worker (`wrangler dev`), with a
- * local D1 loaded from the real `data/` store. Run with `npm run test:e2e` from `web/`
+ * End-to-end tests against the production build served by the Worker (`wrangler dev`), with the
+ * static data files and a local D1 both built from the real `data/` store. Run with `npm run test:e2e` from `web/`
  * (needs `npm ci` in `worker/` too).
  */
 export default defineConfig({
@@ -25,6 +25,7 @@ export default defineConfig({
     webServer: {
         command: [
             'npm run build',
+            'node ../scripts/build-static.js',
             'cd ../worker',
             'npm run db:migrate:local',
             'npm run db:sync:local',

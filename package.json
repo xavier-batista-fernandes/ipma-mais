@@ -8,6 +8,7 @@
     },
     "scripts": {
         "collect": "node scripts/collect.js",
+        "data": "node scripts/build-static.js",
         "test": "node --test \"test/*.test.js\""
     },
     "dependencies": {

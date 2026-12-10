@@ -28,9 +28,10 @@ import {
     type PageMeta,
     type SeoLanguage,
 } from '../../web/src/seo';
+import { readMonth, readStatic } from './static';
 
+/** Pages read only the static files (the index and month files), never D1. */
 export interface PagesEnv {
-    DB: D1Database;
     ASSETS: Fetcher;
 }
 
@@ -76,8 +77,9 @@ const NAV_LABEL: Record<PageRoute, keyof Messages> = {
     data: 'nav.data',
 };
 
-interface StoredIndex {
-    metrics: { id: string; unit: string; dateRuns?: [string, number][] }[];
+/** The parts of data/index.json (scripts/build-static.js) the pages use. */
+interface StaticIndex {
+    metrics: { id: string; unit: string; lastDate: string | null }[];
     municipalities: { dico: string; name: string; district: string }[];
 }
 
@@ -95,20 +97,14 @@ const shiftDays = (iso: string, days: number) =>
 const INDEX_TTL_MS = 5 * 60 * 1000;
 let indexCache: { at: number; index: SiteIndex | null } | null = null;
 
-async function siteIndex(db: D1Database): Promise<SiteIndex | null> {
+async function siteIndex(assets: Fetcher): Promise<SiteIndex | null> {
     if (indexCache && Date.now() - indexCache.at < INDEX_TTL_MS) return indexCache.index;
-    const row = await db
-        .prepare("SELECT body FROM document WHERE key = 'index'")
-        .first<{ body: string }>();
+    const stored = await readStatic<StaticIndex>(assets, 'index.json');
     let index: SiteIndex | null = null;
-    if (row) {
-        const stored = JSON.parse(row.body) as StoredIndex;
+    if (stored) {
         const municipalities = stored.municipalities.map((m) => ({ ...m, slug: slugOf(m.name) }));
         index = {
-            metrics: stored.metrics.map(({ id, unit, dateRuns }) => {
-                const last = dateRuns?.at(-1);
-                return { id, unit, lastDate: last ? shiftDays(last[0], last[1] - 1) : null };
-            }),
+            metrics: stored.metrics.map(({ id, unit, lastDate }) => ({ id, unit, lastDate })),
             municipalities,
             bySlug: new Map(municipalities.map((m) => [m.slug, m])),
         };
@@ -126,7 +122,7 @@ export async function servePage(request: Request, env: PagesEnv): Promise<Respon
     const path = url.pathname;
 
     if (path === '/robots.txt') return robots(url);
-    if (path === '/sitemap.xml') return sitemap(url, await siteIndex(env.DB));
+    if (path === '/sitemap.xml') return sitemap(url, await siteIndex(env.ASSETS));
 
     const moved = MOVED[path.replace(/\/+$/, '')];
     if (moved) return Response.redirect(new URL(`${moved}${url.search}`, url).toString(), 301);
@@ -146,7 +142,7 @@ async function renderPage(
 ): Promise<Response> {
     const url = new URL(request.url);
     const language: SeoLanguage = url.searchParams.get('lang') === 'en' ? 'en' : 'pt';
-    const index = await siteIndex(env.DB).catch((error) => {
+    const index = await siteIndex(env.ASSETS).catch((error) => {
         console.error(error);
         return null;
     });
@@ -156,7 +152,7 @@ async function renderPage(
     const knownVariable =
         location?.route !== 'variable' ||
         (index ? index.metrics.some((m) => m.id === location.variable) : true);
-    // Without the index (no data yet, or D1 failing) a municipality can't be looked up: still
+    // Without the index (no data files yet) a municipality can't be looked up: still
     // answer with the app, which shows its own error, but don't let it be indexed as missing.
     const found =
         location !== null &&
@@ -166,7 +162,7 @@ async function renderPage(
 
     let body = '';
     try {
-        body = await pageBody(found ? location : null, language, index, municipality, env.DB);
+        body = await pageBody(found ? location : null, language, index, municipality, env.ASSETS);
     } catch (error) {
         console.error(error);
     }
@@ -256,7 +252,7 @@ async function pageBody(
     language: SeoLanguage,
     index: SiteIndex | null,
     municipality: SiteIndex['municipalities'][number] | undefined,
-    db: D1Database
+    assets: Fetcher
 ): Promise<string> {
     const m = MESSAGES[language];
     const w = WORDS[language];
@@ -344,7 +340,7 @@ async function pageBody(
                 main = '';
                 break;
             }
-            const rows = await latestValues(db, metrics, municipality.dico);
+            const rows = await latestValues(assets, metrics, municipality.dico);
             const number = new Intl.NumberFormat(LOCALE[language], { maximumFractionDigits: 1 });
             const date = new Intl.DateTimeFormat(LOCALE[language], {
                 day: 'numeric',
@@ -391,24 +387,32 @@ const PRERENDER_STYLE =
     '.prerender table{border-collapse:collapse}.prerender th,.prerender td{text-align:left;padding:.25rem 1rem .25rem 0}</style>';
 
 /** The municipality's newest value of each variable, from the last 60 days with data. */
-async function latestValues(db: D1Database, metrics: SiteIndex['metrics'], dico: string) {
-    const path = `$."${dico}"`;
-    const withData = metrics.filter((metric) => metric.lastDate);
-    const results = await db.batch<{ date: string; value: number }>(
-        withData.map(({ id, lastDate }) =>
-            db
-                .prepare(
-                    `SELECT date, json_extract(mean, ?1) AS value FROM day
-                     WHERE metric = ?2 AND date >= ?3 AND json_extract(mean, ?1) IS NOT NULL
-                     ORDER BY date DESC LIMIT 1`
-                )
-                .bind(path, id, shiftDays(lastDate as string, -60))
-        )
+async function latestValues(assets: Fetcher, metrics: SiteIndex['metrics'], dico: string) {
+    return Promise.all(
+        metrics.map(async ({ id, unit, lastDate }) => {
+            const none = { id, unit, value: null as number | null, day: null as string | null };
+            if (!lastDate) return none;
+            const since = shiftDays(lastDate, -60);
+            // The month of the newest day and the ones before it, newest first, back to `since`.
+            const months: string[] = [];
+            for (
+                let date = lastDate;
+                date >= since;
+                date = shiftDays(`${date.slice(0, 7)}-01`, -1)
+            ) {
+                months.push(date.slice(0, 7));
+            }
+            for (const month of months) {
+                const days = (await readMonth(assets, id, month))?.days ?? [];
+                for (let i = days.length - 1; i >= 0; i--) {
+                    const value = days[i].values[dico];
+                    if (days[i].date >= since && value !== undefined && value !== null)
+                        return { id, unit, value, day: days[i].date };
+                }
+            }
+            return none;
+        })
     );
-    return withData.map(({ id, unit }, i) => {
-        const row = results[i]?.results[0];
-        return { id, unit, value: row?.value ?? null, day: row?.date ?? null };
-    });
 }
 
 function robots(url: URL): Response {

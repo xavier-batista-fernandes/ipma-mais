@@ -4,7 +4,7 @@ A free, read-only JSON API with daily weather data for the 278 municipalities of
 
 **Base URL:** `https://ipma-mais.xavierbatistafernandes-001.workers.dev/v1`
 
-No sign-up or key is needed. Every response is JSON, allows cross-origin requests (CORS `*`), and may be cached for up to 10 minutes. Each IP address can make up to **600 requests a minute**.
+No sign-up or key is needed. Every response is JSON, allows cross-origin requests (CORS `*`), and may be cached for up to 10 minutes. Each IP address can make up to **120 requests a minute**. For bulk downloads, use the [static files](#static-files) instead: they have no limit.
 
 ```bash
 curl https://ipma-mais.xavierbatistafernandes-001.workers.dev/v1/et0/latest
@@ -139,6 +139,23 @@ curl "https://ipma-mais.xavierbatistafernandes-001.workers.dev/v1/et0/stats?from
 }
 ```
 
+## Static files
+
+The same data is published as static JSON files, which is what the IPMA+ app itself reads. They have no rate limit, are refreshed after every collection, and may be cached for up to 10 minutes. Prefer them for anything that reads many days or municipalities.
+
+**Base URL:** `https://ipma-mais.xavierbatistafernandes-001.workers.dev/data`
+
+| File | Contents |
+| --- | --- |
+| `/data/index.json` | The same as `/v1/index` |
+| `/data/{metric}/{YYYY-MM}.json` | `{ month, days: [{ date, values: { dico: mean } }] }`: every day of one month. Months without data are `404` |
+| `/data/{metric}/series/{dico}/history.json` | `{ dico, rows: [[date, mean, min, max]] }`: one municipality's series before 1 January of the year of the metric's newest day |
+| `/data/{metric}/series/{dico}/recent.json` | The same, from that 1 January on. Join `history` and `recent` for the whole series |
+
+```bash
+curl https://ipma-mais.xavierbatistafernandes-001.workers.dev/data/et0/2026-11.json
+```
+
 ## Errors
 
 Errors use the HTTP status and a JSON body with an `error` message:
@@ -148,7 +165,7 @@ Errors use the HTTP status and a JSON body with an `error` message:
 | `400` | A malformed date or DICO code, or `from` after `to` |
 | `404` | An unknown metric or path, or no data for that day or municipality |
 | `405` | Any method other than `GET`, `HEAD` or `OPTIONS` |
-| `429` | More than 600 requests in a minute from your IP. Wait for the number of seconds in the `Retry-After` header |
+| `429` | More than 120 requests in a minute from your IP. Wait for the number of seconds in the `Retry-After` header |
 | `503` | The database has not been loaded yet |
 
 ```json
@@ -179,6 +196,6 @@ writer.writerows(series["rows"])
 
 ## Fair use and attribution
 
-- The API is free and unauthenticated, with a limit of 600 requests a minute per IP. The limit is counted separately in each Cloudflare location, so treat it as approximate. Please cache responses on your side, and prefer a single `values` or `stats` request over hundreds of `days` requests. The service runs on a free tier shared with the IPMA+ app.
+- The API is free and unauthenticated, with a limit of 120 requests a minute per IP. The limit is counted separately in each Cloudflare location, so treat it as approximate. Please cache responses on your side, prefer a single `values` or `stats` request over hundreds of `days` requests, and use the [static files](#static-files) to download a lot of data. The service runs on Cloudflare's free plan, shared with the IPMA+ app.
 - The data comes from IPMA (Instituto Português do Mar e da Atmosfera). Credit IPMA as the source when you publish anything built on it.
 - There is no uptime guarantee. The full history is also in the repository as CSV ([`data/`](../data/)).
