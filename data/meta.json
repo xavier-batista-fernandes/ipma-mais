@@ -1,7 +1,7 @@
 {
     "sources": {
         "page": {
-            "lastSuccess": "2026-12-30T15:38:41.255Z",
+            "lastSuccess": "2026-12-31T00:54:14.245Z",
             "latestDate": "2026-12-29"
         },
         "api:et0": {
@@ -9,32 +9,32 @@
             "latestDate": "2025-09-20"
         },
         "api:tmax": {
-            "lastSuccess": "2026-12-30T15:38:46.036Z",
+            "lastSuccess": "2026-12-31T00:54:17.639Z",
             "latestDate": "2026-12-29"
         },
         "api:tmin": {
-            "lastSuccess": "2026-12-30T15:38:49.467Z",
+            "lastSuccess": "2026-12-31T00:54:19.757Z",
             "latestDate": "2026-12-29"
         },
         "api:tmean": {
-            "lastSuccess": "2026-12-30T15:38:46.082Z",
+            "lastSuccess": "2026-12-31T00:54:17.662Z",
             "latestDate": "2026-12-29"
         },
         "api:prec": {
-            "lastSuccess": "2026-12-30T15:38:54.568Z",
+            "lastSuccess": "2026-12-31T00:54:22.799Z",
             "latestDate": "2026-12-29"
         },
         "api:fire": {
-            "lastSuccess": "2026-12-30T15:38:54.819Z",
-            "latestDate": "2026-12-31"
+            "lastSuccess": "2026-12-31T00:54:23.029Z",
+            "latestDate": "2027-01-01"
         },
         "wms:vhi": {
-            "lastSuccess": "2026-12-30T15:38:56.821Z",
+            "lastSuccess": "2026-12-31T00:54:24.671Z",
             "latestDate": "2026-12-23"
         },
         "wms:smi": {
-            "lastSuccess": "2026-12-30T15:39:10.540Z",
-            "latestDate": "2026-12-30"
+            "lastSuccess": "2026-12-31T00:54:36.815Z",
+            "latestDate": "2026-12-31"
         }
     }
 }
